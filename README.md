@@ -51,3 +51,15 @@ ocorra o mesmo bloqueio.
 ```powershell
 python -m pip check
 ```
+
+## Etapa 01 — Extração do Comex Stat
+
+Com a `.venv` ativa, execute `python .\scripts\01_extract.py` na raiz do projeto.
+
+O script baixa para `data/raw/` os CSVs municipais de exportação e importação
+de 2010 a 2026 e as tabelas `NCM_SH.csv`, `PAIS.csv` e `UF_MUN.csv`.
+Cada download é gravado em um arquivo `.part`. Antes de substituir o CSV
+definitivo, o script verifica o tamanho e o cabeçalho esperado. Essa validação
+foi incluída após uma URL inválida retornar conteúdo PHP.
+
+Uma nova execução tenta baixar novamente todos os 37 arquivos.

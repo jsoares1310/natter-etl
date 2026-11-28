@@ -9,3 +9,6 @@ __pycache__/
 .env
 .aws/
 .streamlit/secrets.toml
+
+# Dados brutos locais
+data/raw/
