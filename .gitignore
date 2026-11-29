@@ -7,8 +7,13 @@ __pycache__/
 
 # Credenciais e configurações sensíveis
 .env
+.env.*
 .aws/
+.pgpass
+pgpass.conf
 .streamlit/secrets.toml
+*.pem
+*.key
 
 # Dados brutos locais
 data/raw/
@@ -17,4 +22,9 @@ data/raw/
 docs/requisitos/
 
 # Dados locais
-data/
+/data/*
+!/data/validacao_bloco_c/
+/data/validacao_bloco_c/*
+!/data/validacao_bloco_c/execucao_20261129T015024379697Z/
+/data/validacao_bloco_c/execucao_20261129T015024379697Z/*
+!/data/validacao_bloco_c/execucao_20261129T015024379697Z/resumo_sh4.jsonl
