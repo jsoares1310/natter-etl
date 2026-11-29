@@ -1,6 +1,28 @@
 # Natter ETL
 
-Projeto de ETL de dados do Comex Stat.
+Pipeline de comércio exterior municipal do Comex Stat para milho, soja e
+algodão em SH4, de 2010 a outubro de 2026.
+
+## Arquitetura e modelo relacional
+
+Os CSVs municipais e os três cadastros do Comex Stat são copiados para o
+S3. O DuckDB prepara as dimensões, filtra as movimentações por SH4 e
+verifica a cardinalidade das junções. O SQLAlchemy com psycopg publica
+as tabelas no PostgreSQL local. O Streamlit consulta essas tabelas.
+
+| Tabela | Grão e identificação |
+| --- | --- |
+| `dim_ncm` | Uma posição SH4 por `co_sh4`, com descrição em português. |
+| `dim_paises` | Um país por `co_pais`. |
+| `dim_municipios` | Um município por `co_mun_geo`, com nome e UF. |
+| `fato_exportacoes` | Uma linha mensal por SH4, país de destino e município. |
+| `fato_importacoes` | Uma linha mensal por SH4, país de origem e município. |
+
+Cada fato tem chave primária `(ano, mes, sh4, co_pais, co_mun)`,
+chaves estrangeiras para os três cadastros e medidas de peso líquido em
+quilogramas e valor FOB em dólares. O recorte é `1005` (milho), `1201`
+(soja) e `5201` (algodão). Os códigos são textuais para preservar zeros
+à esquerda. O município corresponde ao domicílio fiscal da empresa.
 
 ## Ambiente de desenvolvimento
 
@@ -112,3 +134,126 @@ Pendentes: 0
 ```
 
 O código de saída foi `0`.
+
+## Etapa 03 — Primeira carga no PostgreSQL
+
+Execute na raiz do projeto com a `.venv` ativa e a sessão configurada para o
+S3 conforme a Etapa 02. A referência independente do bloco C é o arquivo
+`resumo_sh4.jsonl` identificado em [Validação do bloco D](docs/validacao_bloco_d.md).
+O arquivo contém apenas os 102 agregados e diagnósticos do recorte. Seu
+SHA-256 é conferido antes de processar o lote.
+
+Use o banco dedicado `natter_etl` no PostgreSQL local. Se ele ainda não
+existir, crie-o com o utilitário `createdb` do PostgreSQL. Defina `PGUSER` e,
+se necessário, `PGPORT` na sessão. Forneça a senha por `PGPASSWORD`
+temporariamente ou pelo mecanismo de autenticação local já configurado.
+
+```powershell
+# Executar somente se natter_etl ainda não existir
+& "$env:ProgramFiles\PostgreSQL\17\bin\createdb.exe" -h 127.0.0.1 natter_etl
+
+# Executar a primeira carga
+.\.venv\Scripts\python.exe -X utf8 .\scripts\03_validate_2010.py --lote-completo --carregar-postgres
+```
+
+O script valida os 34 arquivos do S3 no DuckDB e prepara um Parquet
+temporário por arquivo. Após as 408 comparações no DuckDB, cria as cinco
+tabelas e insere dimensões e fatos em lotes na mesma transação. A primeira
+carga exige que os cinco objetos de destino ainda não existam. O script
+consulta o destino na mesma conexão e confirma a transação somente depois
+de aprovar as 510 comparações, incluindo os 102 grupos do PostgreSQL.
+Uma falha durante a transação reverte a criação das tabelas e as inserções.
+
+Cada fato usa a chave composta `(ano, mes, sh4, co_pais, co_mun)`.
+A UF fica em `dim_municipios` e é conferida contra a UF da fonte no DuckDB.
+O modo de primeira carga termina se encontrar objetos de destino existentes.
+
+Verificação independente da carga persistida:
+
+```powershell
+& "$env:ProgramFiles\PostgreSQL\17\bin\psql.exe" -X -P pager=off -h 127.0.0.1 -d natter_etl -f .\scripts\03_verificar_postgresql.sql
+```
+
+### Conferência do lote publicado
+
+O modo de conferência usa uma transação PostgreSQL somente de leitura.
+Ele compara todas as linhas das cinco tabelas nos dois sentidos e
+reconcilia os 102 grupos do PostgreSQL com a referência independente.
+O manifesto registra o SHA-256 dos 37 objetos por chave relativa,
+das regras de transformação e da referência.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 .\scripts\03_validate_2010.py --lote-completo --conferir-postgres --saida-evidencia .\data\conferencia_etapa03.json
+```
+
+Escolha um arquivo de saída novo em um diretório existente. O resultado
+padrão é `equivalência dos dados preparados`. Use
+`--manifesto-historico <arquivo.json>` somente com um manifesto confiável
+preservado da publicação original. A evidência criada pela conferência
+posterior registra equivalência com o conteúdo atual e não comprova os
+bytes históricos da primeira carga.
+
+### Testes de persistência em PostgreSQL descartável
+
+Execute a partir da raiz do repositório. A suíte inicia uma instância
+local temporária em porta livre, usa arquivos de teste e compara o
+estado nas cinco tabelas. Ela exercita a primeira carga, a conferência
+somente de leitura, o rollback após uma inserção e falhas de identidade
+ou de comparação exata.
+
+```powershell
+$env:NATTER_TEST_ETAPA03_SOURCE = (Get-Location).Path
+$env:NATTER_TEST_PG_BIN = Join-Path $env:ProgramFiles 'PostgreSQL/17/bin'
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_postgres_etapa03.py -v
+```
+
+### Política para capturas revisadas
+
+Uma captura revisada requer referência própria e um relatório de
+inclusões, alterações e remoções nas cinco tabelas. Uma revisão parcial
+deve ser combinada com os arquivos preservados dos demais recortes para
+recompor o lote completo. A cobertura deve ser validada antes de
+classificar uma chave ausente como remoção. Uma eventual substituição
+integral exige aprovação da versão, do escopo e das remoções e deve
+reconciliar o destino na mesma transação da escrita.
+
+## Etapa 04 — Painel Streamlit
+
+Com a primeira carga concluída, execute na raiz do repositório:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run .\app.py --server.address 127.0.0.1
+```
+
+Use o banco local dedicado `natter_etl` e mantenha a autenticação
+PostgreSQL na sessão ou no mecanismo local configurado. Para conferir
+o painel, selecione 2010, exportação e SH4 `1005` e mantenha país e
+município sem restrição. A referência do bloco C para esse recorte é
+1.236 registros, 10.818.732.941 kg e US$ 2.214.738.258. Compare a seleção
+com uma consulta independente no PostgreSQL:
+
+```sql
+SELECT count(*) AS registros, sum(kg_liquido) AS kg_liquido,
+       sum(vl_fob) AS vl_fob
+FROM public.fato_exportacoes
+WHERE ano = 2010 AND sh4 = '1005';
+```
+
+O teste de integração em PostgreSQL descartável confirmou os indicadores
+da interface contra uma consulta independente, a transação somente de
+leitura e a preservação de zeros à esquerda no detalhe.
+
+No ambiente real, a seleção de exportações de milho (SH4 `1005`) em
+2010 exibiu **10.818.732.941 kg** e **US$ 2.214.738.258 FOB**. Os dois
+indicadores coincidiram com a referência reconciliada do bloco C.
+
+## Etapa 05 — Preparação da entrega
+
+Revise o código e o histórico antes de publicar. Mantenha os CSVs brutos,
+os documentos privados do desafio, os arquivos de ambiente e as
+credenciais fora do Git. A única exceção em `data/` é a referência
+agregada do bloco C, com os bytes preservados pelo `.gitattributes`.
+
+Depois de autorizada a publicação, verifique que os avaliadores conseguem
+abrir o repositório, consultar o código e ver os commits. Se o repositório
+for privado, use os acessos aprovados para a equipe responsável.
