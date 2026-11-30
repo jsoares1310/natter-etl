@@ -2,6 +2,7 @@
 
 import os
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from sqlalchemy import create_engine, text
@@ -11,7 +12,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 FLUXOS = {"Ambos": None, "Exportações": "Exportação", "Importações": "Importação"}
 METRICAS = {"Valor FOB (US$)": "vl_fob", "Peso líquido (kg)": "kg_liquido"}
+TITULOS_PAISES = {"Exportação": "Países de destino", "Importação": "Países de origem"}
+MESES = ("jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez")
 LIMITE_DETALHE = 200
+LIMITE_RANKING = 10
 
 FATOS_FILTRADOS = """
 WITH fatos AS (
@@ -41,6 +45,25 @@ SELECT ano, mes, fluxo, COUNT(*) AS registros,
 FROM fatos
 GROUP BY ano, mes, fluxo
 ORDER BY ano, mes, fluxo
+""")
+
+RANKINGS = text(FATOS_FILTRADOS + """
+, totais AS (
+    SELECT fluxo,
+           CASE WHEN GROUPING(co_pais) = 0 THEN 'pais' ELSE 'municipio' END AS tipo,
+           COALESCE(co_pais, co_mun) AS codigo,
+           SUM(CASE WHEN :metrica = 'vl_fob' THEN vl_fob ELSE kg_liquido END) AS valor
+    FROM fatos
+    GROUP BY GROUPING SETS ((fluxo, co_pais), (fluxo, co_mun))
+), ordenados AS (
+    SELECT fluxo, tipo, codigo, valor,
+           ROW_NUMBER() OVER (PARTITION BY fluxo, tipo ORDER BY valor DESC, codigo) AS posicao
+    FROM totais
+)
+SELECT fluxo, tipo, codigo, valor
+FROM ordenados
+WHERE posicao <= :limite
+ORDER BY fluxo, tipo, posicao
 """)
 
 DETALHE = text(FATOS_FILTRADOS + """
@@ -102,24 +125,67 @@ def carregar_opcoes():
     )
 
 
-def consultar(parametros):
+def consultar(parametros, metrica):
     with conectar().begin() as conexao:
         serie = conexao.execute(SERIE, parametros).mappings().all()
+        if not serie:
+            return [], [], []
+        rankings = conexao.execute(
+            RANKINGS, {**parametros, "metrica": metrica, "limite": LIMITE_RANKING}
+        ).mappings().all()
         detalhe = conexao.execute(
             DETALHE, {**parametros, "limite": LIMITE_DETALHE}
-        ).mappings().all() if serie else []
-    return serie, detalhe
+        ).mappings().all()
+    return serie, rankings, detalhe
 
 
-def selecionar(rotulo, opcoes):
+def selecionar(rotulo, opcoes, padrao=""):
+    codigos = ["", *opcoes]
     return st.selectbox(
-        rotulo, ["", *opcoes],
+        rotulo, codigos, index=codigos.index(padrao) if padrao in codigos else 0,
         format_func=lambda codigo: opcoes[codigo] if codigo else "Todos",
     )
 
 
 def numero(valor):
     return f"{valor:,}".replace(",", ".")
+
+
+def grafico_evolucao(serie, granularidade, metrica):
+    tabela = pd.DataFrame(serie)
+    tabela["valor"] = tabela[METRICAS[metrica]].map(int)
+    if granularidade == "Anual":
+        tabela = tabela.groupby(["ano", "fluxo"], as_index=False)["valor"].sum()
+        periodo = alt.X("ano:O", title="Ano")
+        dica_periodo = alt.Tooltip("ano:O", title="Ano")
+    else:
+        tabela["periodo"] = pd.to_datetime(
+            {"year": tabela["ano"], "month": tabela["mes"], "day": 1}
+        )
+        periodo = alt.X("periodo:T", title="Mês", axis=alt.Axis(format="%m/%Y"))
+        dica_periodo = alt.Tooltip("periodo:T", title="Mês", format="%m/%Y")
+
+    tabela["valor_formatado"] = tabela["valor"].map(numero)
+    return alt.Chart(tabela).mark_line(point=True).encode(
+        x=periodo,
+        y=alt.Y("valor:Q", title=metrica),
+        color=alt.Color("fluxo:N", title="Fluxo"),
+        tooltip=[dica_periodo, alt.Tooltip("fluxo:N", title="Fluxo"),
+                 alt.Tooltip("valor_formatado:N", title=metrica)],
+    )
+
+
+def grafico_ranking(linhas, opcoes, metrica):
+    tabela = pd.DataFrame(linhas)
+    tabela["local"] = tabela["codigo"].map(lambda codigo: opcoes.get(codigo, codigo))
+    tabela["valor"] = tabela["valor"].map(int)
+    tabela["valor_formatado"] = tabela["valor"].map(numero)
+    return alt.Chart(tabela).mark_bar().encode(
+        x=alt.X("valor:Q", title=metrica),
+        y=alt.Y("local:N", title=None, sort=tabela["local"].tolist()),
+        tooltip=[alt.Tooltip("local:N", title="Local"),
+                 alt.Tooltip("valor_formatado:N", title=metrica)],
+    )
 
 
 def main():
@@ -138,23 +204,24 @@ def main():
         return
 
     anos = range(primeiro_ano, ultimo_ano + 1)
+    ano_padrao_final = 2025 if 2025 in anos else ultimo_ano
+    ano_padrao_inicial = max(primeiro_ano, ano_padrao_final - 4)
     with st.form("filtros"):
         primeira, segunda, terceira = st.columns(3)
         with primeira:
-            fluxo = st.selectbox("Fluxo", list(FLUXOS))
-            produto = selecionar("Produto SH4", produtos)
+            fluxo = st.selectbox("Fluxo", list(FLUXOS), index=1)
+            produto = selecionar("Produto SH4", produtos, padrao="1005")
+            granularidade = st.radio("Granularidade", ["Anual", "Mensal"], horizontal=True)
         with segunda:
-            ano_inicial = st.selectbox("Ano inicial", anos, index=len(anos) - 1)
-            ano_final = st.selectbox("Ano final", anos, index=len(anos) - 1)
+            ano_inicial = st.selectbox("Ano inicial", anos, index=anos.index(ano_padrao_inicial))
+            ano_final = st.selectbox("Ano final", anos, index=anos.index(ano_padrao_final))
             mes_inicial, mes_final = st.slider("Meses de cada ano", 1, 12, (1, 12))
         with terceira:
             pais = selecionar("País de origem ou destino", paises)
             municipio = selecionar("Município", municipios)
             metrica = st.selectbox("Métrica do gráfico", list(METRICAS))
-        consultar_filtros = st.form_submit_button("Consultar", type="primary")
+        st.form_submit_button("Consultar", type="primary")
 
-    if not consultar_filtros:
-        return
     if ano_inicial > ano_final:
         st.warning("O ano inicial deve ser anterior ou igual ao ano final.")
         return
@@ -169,7 +236,7 @@ def main():
     }
     try:
         with st.spinner("Consultando o PostgreSQL…"):
-            serie, detalhe = consultar(parametros)
+            serie, rankings, detalhe = consultar(parametros, METRICAS[metrica])
     except SQLAlchemyError:
         st.error("A consulta falhou. Confira a disponibilidade do PostgreSQL e tente novamente.")
         return
@@ -177,21 +244,38 @@ def main():
         st.info("Nenhuma movimentação encontrada com esses filtros.")
         return
 
-    fob, peso = st.columns(2)
+    fob, peso, registros = st.columns(3)
     fob.metric("Valor FOB (US$)", numero(sum(int(linha["vl_fob"]) for linha in serie)))
     peso.metric("Peso líquido (kg)", numero(sum(int(linha["kg_liquido"]) for linha in serie)))
+    total = sum(linha["registros"] for linha in serie)
+    registros.metric("Registros", numero(total))
 
-    st.subheader("Evolução mensal")
-    tabela = pd.DataFrame(serie)
-    tabela["Período"] = pd.to_datetime(
-        {"year": tabela["ano"], "month": tabela["mes"], "day": 1}
-    )
-    coluna = METRICAS[metrica]
-    tabela[metrica] = tabela[coluna].map(int)
-    st.line_chart(tabela, x="Período", y=metrica, color="fluxo")
+    st.subheader(f"Evolução {granularidade.lower()}")
+    mes_de, mes_ate = MESES[mes_inicial - 1], MESES[mes_final - 1]
+    meses = mes_de if mes_inicial == mes_final else f"{mes_de} a {mes_ate}"
+    st.caption(f"Meses selecionados em cada ano · {meses}")
+    st.altair_chart(grafico_evolucao(serie, granularidade, metrica), width="stretch")
+
+    for nome_fluxo, titulo_paises in TITULOS_PAISES.items():
+        if parametros["fluxo"] not in ("Ambos", nome_fluxo):
+            continue
+        st.subheader(f"Rankings de {nome_fluxo.lower()}")
+        linhas_fluxo = [linha for linha in rankings if linha["fluxo"] == nome_fluxo]
+        if not linhas_fluxo:
+            st.info("Nenhuma movimentação neste fluxo com esses filtros.")
+            continue
+        coluna_pais, coluna_municipio = st.columns(2)
+        with coluna_pais:
+            st.markdown(f"**Top {LIMITE_RANKING} · {titulo_paises}**")
+            linhas = [linha for linha in linhas_fluxo if linha["tipo"] == "pais"]
+            st.altair_chart(grafico_ranking(linhas, paises, metrica), width="stretch")
+        with coluna_municipio:
+            st.markdown(f"**Top {LIMITE_RANKING} · Municípios/UF**")
+            linhas = [linha for linha in linhas_fluxo if linha["tipo"] == "municipio"]
+            st.altair_chart(grafico_ranking(linhas, municipios, metrica), width="stretch")
+            st.caption("Município do domicílio fiscal da empresa.")
 
     st.subheader("Detalhe das movimentações")
-    total = sum(linha["registros"] for linha in serie)
     st.caption(f"{numero(len(detalhe))} de {numero(total)} registros, em ordem de período mais recente.")
     st.dataframe(pd.DataFrame(detalhe), hide_index=True)
 

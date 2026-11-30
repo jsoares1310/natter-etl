@@ -226,11 +226,26 @@ Com a primeira carga concluída, execute na raiz do repositório:
 ```
 
 Use o banco local dedicado `natter_etl` e mantenha a autenticação
-PostgreSQL na sessão ou no mecanismo local configurado. Para conferir
-o painel, selecione 2010, exportação e SH4 `1005` e mantenha país e
-município sem restrição. A referência do bloco C para esse recorte é
-1.236 registros, 10.818.732.941 kg e US$ 2.214.738.258. Compare a seleção
-com uma consulta independente no PostgreSQL:
+PostgreSQL na sessão ou no mecanismo local configurado. O painel abre com
+a evolução anual das exportações de milho de 2021 a 2025. Use **Anual** ou
+**Mensal**, escolha FOB ou peso líquido e clique em **Consultar** para
+aplicar os filtros. Os rankings de países e municípios reúnem os dez
+maiores de cada fluxo na métrica escolhida, considerando todo o recorte.
+O detalhe exibe até 200 registros recentes.
+
+O lote de 2026 cobre janeiro a outubro. Para comparar 2025 e 2026 em
+períodos equivalentes, selecione **Meses de cada ano** de 1 a 10. As
+exportações de milho nos anos completos de 2024 e 2025 ilustram o efeito
+da escolha da métrica. O valor FOB cresceu **4,9%**, de US$ 8,18 bilhões
+para US$ 8,57 bilhões, e o peso líquido cresceu **3,0%**.
+
+### Conferência dos indicadores
+
+Selecione exportações de milho (SH4 `1005`) em 2010, meses de 1 a 12 e
+mantenha país e município em **Todos**. Confira os totais de **1.236
+registros**, **10.818.732.941 kg** e **US$ 2.214.738.258 FOB** contra a
+referência do bloco C e a consulta independente abaixo. A soma dos pontos
+mensais deve coincidir com o ponto anual na mesma métrica.
 
 ```sql
 SELECT count(*) AS registros, sum(kg_liquido) AS kg_liquido,
@@ -239,13 +254,43 @@ FROM public.fato_exportacoes
 WHERE ano = 2010 AND sh4 = '1005';
 ```
 
-O teste de integração em PostgreSQL descartável confirmou os indicadores
-da interface contra uma consulta independente, a transação somente de
-leitura e a preservação de zeros à esquerda no detalhe.
+Para conferir o ranking de destinos por FOB no mesmo recorte, execute:
 
-No ambiente real, a seleção de exportações de milho (SH4 `1005`) em
-2010 exibiu **10.818.732.941 kg** e **US$ 2.214.738.258 FOB**. Os dois
-indicadores coincidiram com a referência reconciliada do bloco C.
+```sql
+SELECT co_pais, sum(vl_fob) AS valor_fob
+FROM public.fato_exportacoes
+WHERE ano = 2010 AND sh4 = '1005'
+GROUP BY co_pais
+ORDER BY valor_fob DESC, co_pais
+LIMIT 10;
+```
+
+Para conferir municípios, use `co_mun` no lugar de `co_pais`. Para peso
+líquido, some `kg_liquido`. Para importações, consulte `fato_importacoes`.
+A ordem dos rankings usa o código como desempate.
+
+### Resultado da validação
+
+A validação do painel no PostgreSQL local confirmou
+`transaction_read_only = on`. Os pontos das séries anual e mensal
+coincidiram com consultas SQL independentes em FOB e peso líquido.
+
+| Recorte de milho (SH4 `1005`) | Registros | Peso líquido (kg) | Valor FOB (US$) |
+| --- | ---: | ---: | ---: |
+| Exportações de 2010 | 1.236 | 10.818.732.941 | 2.214.738.258 |
+| Ambos os fluxos, janeiro a outubro de 2025 e de 2026 | 7.457 | 57.932.585.483 | 12.376.635.594 |
+| Exportações de 2024 e 2025, anos completos | 10.242 | 80.761.395.515 | 16.751.266.101 |
+
+No recorte de janeiro a outubro, as dez posições e os valores de cada
+um dos oito rankings conferiram com o SQL. A comparação cobriu países e
+municípios, exportações e importações, FOB e peso líquido. Entre os anos
+completos de 2024 e 2025, o crescimento das exportações foi de **4,8564%**
+em FOB e **3,0039%** em peso líquido.
+
+O teste visual confirmou os gráficos anual e mensal, os rankings, a
+indicação de meses equivalentes, os acentos e a mensagem de ausência de
+movimentação em novembro e dezembro de 2026. Alguns rótulos longos ficam
+cortados no eixo. O nome completo aparece ao passar o cursor sobre a barra.
 
 ## Etapa 05 — Preparação da entrega
 
